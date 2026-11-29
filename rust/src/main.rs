@@ -2,6 +2,7 @@
 
 mod client;
 mod history;
+mod installer;
 mod media;
 mod settings;
 mod protocol;
@@ -332,12 +333,23 @@ fn ring(ui: &AppWindow, client: &Client, timer: &Timer, on: bool) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    // Right after an in-app update, wait for the previous copy to exit before taking over.
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--uninstall") {
+        installer::uninstall();
+        return Ok(());
+    }
+    // Right after an in-app update, wait for the previous copy to exit before taking over.
     if let Some(pid) = args.iter().position(|a| a == "--after-update").and_then(|i| args.get(i + 1)?.parse().ok()) {
         updater::wait_for_previous(pid);
     }
     updater::cleanup_previous();
+    // Started from Downloads etc.: offer to install or update the copy in Programs.
+    if !args.iter().any(|a| a == "--after-update") {
+        if let installer::Startup::Exit = installer::on_startup() {
+            return Ok(());
+        }
+    }
+    installer::refresh_registration();
     // A second launch (Start menu, search) just brings the running copy forward.
     if tray::signal_existing_instance() {
         return Ok(());

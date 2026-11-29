@@ -26,6 +26,11 @@ cargo test
 | `src/main.rs` | Wires the state into the window and the window's callbacks back to the buds |
 | `ui/app.slint` | The window (Slint, software renderer, Fluent style; follows Windows dark mode and accent colour) |
 
+**Installing:** the exe installs itself, so there's no separate installer.
+- **Run from anywhere else** (Downloads, the desktop): it offers to install into `%LOCALAPPDATA%\Programs\Buds Control`, or to update the copy there if that's older. It closes the running copy, adds a Start-menu shortcut and a per-user **Settings → Apps** entry (no admin rights), then starts the installed copy.
+- **Same or newer version already installed:** it simply opens that copy.
+- **Command-line options:** `--install` (install or update without asking), `--portable` (never offer to install), `--uninstall` (remove the app, the shortcut, the Apps entry and "start with Windows"; settings and battery history are kept), plus `--yes` to skip the confirmation. `BUDS_INSTALL_DIR` changes the install folder (used by tests).
+
 **Tray:** closing the window keeps the app running in the notification area.
 - **Tooltip:** battery levels.
 - **Right-click menu:** noise mode, Find my buds, Start with Windows, Quit.

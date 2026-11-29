@@ -26,6 +26,8 @@ use crate::protocol::anc;
 const CLASS: &str = "BudsControlTray";
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
+/// Sent by the installer / uninstaller: quit so the exe can be replaced or removed.
+const WM_QUIT_APP: u32 = WM_APP + 3;
 
 #[derive(Debug, Clone, Copy)]
 pub enum TrayEvent {
@@ -62,6 +64,37 @@ fn copy_into(dst: &mut [u16], text: &str) {
 }
 
 /// If another copy is already running, ask it to show its window and return true.
+/// Ask a running copy (another process) to quit, and wait for it; force it after 10 s.
+pub fn close_running_instance() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    const WAIT_TIMEOUT: u32 = 0x102;
+    let class = wide(CLASS);
+    unsafe {
+        let hwnd = FindWindowExW(HWND_MESSAGE, std::ptr::null_mut(), class.as_ptr(), std::ptr::null());
+        if hwnd.is_null() {
+            return;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
+        let process = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid);
+        PostMessageW(hwnd, WM_QUIT_APP, 0, 0);
+        if !process.is_null() {
+            if WaitForSingleObject(process, 10_000) == WAIT_TIMEOUT {
+                TerminateProcess(process, 0);
+                WaitForSingleObject(process, 3_000);
+            }
+            CloseHandle(process);
+        }
+    }
+}
+
 pub fn signal_existing_instance() -> bool {
     let class = wide(CLASS);
     unsafe {
@@ -208,6 +241,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             _ => {}
         },
         WM_SHOW => emit(TrayEvent::Open),
+        WM_QUIT_APP => emit(TrayEvent::Quit),
         m if Some(&m) == TASKBAR_CREATED.get() => {
             // Explorer restarted: put the icon back.
             if let Some(SendableNid(nid)) = ICON_DATA.lock().unwrap().as_mut() {

@@ -23,7 +23,7 @@ A lightweight replacement for the realme Link app, for **Windows** and **Android
 
 ## Use
 
-**Windows:** pair the buds in Settings → Bluetooth, then run the exe. Closing the window keeps it in the tray.
+**Windows:** pair the buds in Settings → Bluetooth, then run the downloaded exe. It offers to **install itself**: it puts itself in your Programs folder, adds a Start-menu entry and an uninstall entry in Settings → Apps. If an older version is installed, it offers to replace it. Choose **No** to just run it without installing. Closing the window keeps it in the tray.
 
 **Android:** install the APK and allow Bluetooth and notifications. On Xiaomi / POCO / Redmi, also turn on **Autostart** for Buds Control so it keeps running after reboots and updates.
 
