@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="anc_on" android:icon="@drawable/ic_launcher_fg"
+        android:shortcutShortLabel="@string/sc_anc_on" android:shortcutLongLabel="@string/sc_anc_on">
+        <intent android:action="android.intent.action.VIEW" android:data="budscontrol://anc/on"
+            android:targetPackage="com.budscontrol.app" android:targetClass="com.budscontrol.app.CommandActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="anc_transparency" android:icon="@drawable/ic_launcher_fg"
+        android:shortcutShortLabel="@string/sc_anc_transparency" android:shortcutLongLabel="@string/sc_anc_transparency">
+        <intent android:action="android.intent.action.VIEW" android:data="budscontrol://anc/transparency"
+            android:targetPackage="com.budscontrol.app" android:targetClass="com.budscontrol.app.CommandActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="anc_off" android:icon="@drawable/ic_launcher_fg"
+        android:shortcutShortLabel="@string/sc_anc_off" android:shortcutLongLabel="@string/sc_anc_off">
+        <intent android:action="android.intent.action.VIEW" android:data="budscontrol://anc/off"
+            android:targetPackage="com.budscontrol.app" android:targetClass="com.budscontrol.app.CommandActivity" />
+    </shortcut>
+</shortcuts>

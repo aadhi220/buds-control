@@ -1,0 +1,481 @@
+import { Palette, CheckBox, Switch, Slider, ComboBox, Button, LineEdit, ScrollView } from "std-widgets.slint";
+
+export struct BatteryCell { label: string, level: int, note: string }
+export struct DynRow { label: string, value: int, lo: int, hi: int }
+export struct GestureRow { label: string, left: int, right: int }
+export struct DeviceRow { name: string, detail: string, connected: bool, this-device: bool }
+
+global Theme {
+    out property <brush> muted: Palette.foreground.transparentize(0.30);
+    out property <brush> card: Palette.alternate-background;
+    out property <brush> chip: Palette.control-background;
+    out property <color> ok: #2fbf6a;
+    out property <color> warn: #e0a33a;
+}
+
+component Card inherits Rectangle {
+    in property <string> title;
+    background: Theme.card;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Palette.foreground.transparentize(0.90);
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        Text { text: root.title; font-size: 18px; font-weight: 600; color: Palette.foreground; }
+        @children
+    }
+}
+
+component Seg inherits Button {
+    in property <bool> selected;
+    primary: root.selected;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    horizontal-stretch: 1;
+    min-height: 34px;
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> selected;
+    callback navigate;
+    height: 40px;
+    border-radius: 5px;
+    background: root.selected || pointer.has-hover ? Palette.foreground.transparentize(pointer.pressed ? 0.88 : 0.94) : transparent;
+    border-width: keyboard.has-focus ? 2px : 0px;
+    border-color: Palette.foreground;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.navigate(); }
+    forward-focus: keyboard;
+
+    if root.selected: Rectangle {
+        x: 0; width: 3px; height: 16px; y: (parent.height - self.height) / 2;
+        border-radius: 2px; background: Palette.accent-background;
+    }
+    HorizontalLayout {
+        padding-left: 14px; spacing: 12px;
+        Text { text: root.icon; width: 20px; font-family: "Segoe Fluent Icons"; font-size: 16px; vertical-alignment: center; }
+        Text { text: root.label; vertical-alignment: center; font-weight: root.selected ? 600 : 400; }
+    }
+    pointer := TouchArea { clicked => { root.navigate(); } }
+    keyboard := FocusScope {
+        width: 0;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return { root.navigate(); return accept; }
+            return reject;
+        }
+    }
+}
+
+component BatteryReading inherits VerticalLayout {
+    in property <BatteryCell> cell;
+    in property <int> index;
+    horizontal-stretch: 1;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 10px;
+        // The stem and eartip face in opposite directions on the two buds.
+        Path {
+            width: 32px; height: 38px;
+            viewbox-width: 32; viewbox-height: 38;
+            stroke: Palette.foreground; stroke-width: 1.7px;
+            commands: root.index == 2
+                ? "M3 14 Q3 10 7 10 H25 Q29 10 29 14 V23 Q29 29 23 29 H9 Q3 29 3 23 Z M3 17 H29 M14 21 H18"
+                : root.index == 0
+                ? "M10 7 Q8 3 5 5 Q2 7 4 11 L7 14 Q9 16 11 14 L13 12 M10 7 Q17 2 22 8 Q25 12 22 17 L20 20 V31 Q20 35 17 35 Q14 35 14 32 V19 Q9 18 8 14 M16 9 L19 11"
+                : "M22 7 Q24 3 27 5 Q30 7 28 11 L25 14 Q23 16 21 14 L19 12 M22 7 Q15 2 10 8 Q7 12 10 17 L12 20 V31 Q12 35 15 35 Q18 35 18 32 V19 Q23 18 24 14 M16 9 L13 11";
+        }
+        VerticalLayout {
+            Text { text: root.cell.label; color: Theme.muted; font-size: 13px; }
+            Text { text: root.cell.level < 0 ? "—" : root.cell.level + "%"; font-size: 26px; font-weight: 600; }
+        }
+    }
+    Rectangle {
+        height: 4px; border-radius: 2px; background: Palette.foreground.transparentize(0.87);
+        Rectangle {
+            x: 0; width: parent.width * clamp(root.cell.level, 0, 100) / 100;
+            height: parent.height; border-radius: 2px;
+            background: root.cell.level <= 15 ? Theme.warn : Theme.ok;
+        }
+    }
+    if root.cell.note != "": Text { text: root.cell.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+}
+
+component PageScroll inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+    content-height: stack.preferred-height;
+    stack := VerticalLayout {
+        width: root.width - 16px;
+        alignment: start;
+        spacing: 12px;
+        @children
+    }
+}
+
+component Signed inherits Text {
+    in property <int> value;
+    text: (root.value > 0 ? "+" : "") + root.value;
+    color: Theme.muted;
+    horizontal-alignment: right;
+    min-width: 24px;
+}
+
+export component AppWindow inherits Window {
+    title: "Buds Control";
+    icon: @image-url("../assets/icon.png");
+    background: Palette.background;
+    default-font-size: 14px;
+    preferred-width: 960px;
+    preferred-height: 680px;
+    min-width: 760px;
+    min-height: 420px;
+    private property <int> page: 0;
+
+    in property <string> device-name: "realme Buds";
+    in property <string> link-text: "Looking for paired buds…";
+    in property <int> link-tone; // 0 idle, 1 connected, 2 connecting
+    in property <bool> connected;
+    in property <bool> show-connect;
+    in property <[BatteryCell]> batteries: [
+        { label: "Left", level: -1, note: "" }, { label: "Right", level: -1, note: "" }, { label: "Case", level: -1, note: "" }];
+    in property <int> anc: -1;
+    in-out property <bool> cycle-off;
+    in-out property <bool> cycle-trans;
+    in-out property <bool> cycle-anc;
+    in-out property <bool> game;
+    in-out property <bool> dual;
+    in-out property <bool> dyn;
+    in-out property <bool> boost;
+    in property <[DynRow]> dyn-rows;
+    in property <int> eq: -1;
+    in property <bool> has-custom;
+    in property <string> custom-name;
+    in property <[int]> custom-gains;
+    in property <int> custom-lo: -6;
+    in property <int> custom-hi: 6;
+    in property <[string]> actions;
+    in property <[GestureRow]> gestures;
+    in property <string> footer;
+    in-out property <bool> wind;
+    in property <bool> has-wind;
+    in-out property <bool> autostart;
+    in-out property <bool> auto-pause;
+    in-out property <bool> resume-after-both;
+    in property <string> app-version;
+    in property <string> update-status;
+    in property <string> update-available; // newer version found, "" if none
+    in property <bool> update-busy;
+    in property <bool> ringing;
+    in property <[DeviceRow]> devices;
+    in property <[string]> custom-names;
+    in property <int> custom-index: -1;
+    in-out property <string> custom-edit-name;
+    in property <string> hist-left;
+    in property <string> hist-right;
+    in property <int> hist-hours: 24;
+    in property <string> hist-note;
+
+    callback connect-clicked();
+    callback set-anc(int);
+    callback set-cycle(bool, bool, bool);
+    callback set-game(bool);
+    callback set-dual(bool);
+    callback set-dyn(bool);
+    callback set-boost(bool);
+    callback set-dyn-band(int, int);
+    callback set-eq(int);
+    callback set-custom-gain(int, int);
+    callback set-gesture(int, int, int);
+    callback set-wind(bool);
+    callback set-autostart(bool);
+    callback set-auto-pause(bool);
+    callback set-resume-after-both(bool);
+    callback check-update();
+    callback install-update();
+    callback find-buds(bool);
+    callback custom-select(int);
+    callback custom-new(string);
+    callback custom-rename(string);
+    callback custom-delete();
+    callback set-hist-hours(int);
+
+    property <[string]> freq-labels: ["62", "250", "1k", "4k", "8k", "16k"];
+
+    HorizontalLayout {
+        Rectangle {
+            width: 174px;
+            background: Theme.card;
+            VerticalLayout {
+                padding: 10px;
+                padding-top: 20px;
+                spacing: 4px;
+                HorizontalLayout {
+                    padding-left: 4px; spacing: 10px;
+                    Image { source: @image-url("../assets/icon.png"); width: 30px; height: 30px; }
+                    Text { text: "Buds Control"; font-weight: 600; font-size: 16px; vertical-alignment: center; }
+                }
+                Rectangle { height: 18px; }
+                for label[i] in ["Overview", "Sound", "Touch controls"]: NavItem {
+                    label: label; icon: ["\u{e80f}", "\u{e9e9}", "\u{e815}"][i];
+                    selected: root.page == i;
+                    navigate => { root.page = i; }
+                }
+                Rectangle { vertical-stretch: 1; }
+                NavItem {
+                    label: "Settings"; icon: "\u{e713}"; selected: root.page == 3;
+                    navigate => { root.page = 3; }
+                }
+            }
+        }
+        VerticalLayout {
+            padding: 22px;
+            spacing: 14px;
+            Text { text: root.page == 0 ? root.device-name : ["Overview", "Sound", "Touch controls", "Settings"][root.page]; font-size: 30px; font-weight: 600; overflow: elide; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Rectangle {
+                    width: 8px; height: 8px; y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: root.link-tone == 1 ? Theme.ok : (root.link-tone == 2 ? Theme.warn : Theme.muted);
+                }
+                Text { text: root.page == 0 ? root.link-text : root.device-name + "  ·  " + root.link-text; color: Theme.muted; overflow: elide; vertical-alignment: center; }
+                if root.show-connect: Button { text: "Connect"; clicked => { root.connect-clicked(); } }
+            }
+            if root.page == 0: PageScroll {
+                Card {
+                    title: "Battery";
+                    HorizontalLayout {
+                        spacing: 22px;
+                        for cell[i] in root.batteries: BatteryReading { cell: cell; index: i; }
+                    }
+                }
+                Card {
+                    title: "Noise control";
+                    HorizontalLayout {
+                        spacing: 3px;
+                        Seg { text: "Off"; selected: root.anc == 1; enabled: root.connected; clicked => { root.set-anc(1); } }
+                        Seg { text: "Transparency"; selected: root.anc == 2; enabled: root.connected; clicked => { root.set-anc(2); } }
+                        Seg { text: "Noise cancelling"; selected: root.anc == 8; enabled: root.connected; clicked => { root.set-anc(8); } }
+                    }
+                    Text { text: "Press and hold switches between"; color: Theme.muted; font-size: 12px; }
+                    HorizontalLayout {
+                        spacing: 16px;
+                        alignment: start;
+                        CheckBox { text: "Off"; enabled: root.connected; checked <=> root.cycle-off;
+                            toggled => { root.set-cycle(root.cycle-off, root.cycle-trans, root.cycle-anc); } }
+                        CheckBox { text: "Transparency"; enabled: root.connected; checked <=> root.cycle-trans;
+                            toggled => { root.set-cycle(root.cycle-off, root.cycle-trans, root.cycle-anc); } }
+                        CheckBox { text: "Noise cancelling"; enabled: root.connected; checked <=> root.cycle-anc;
+                            toggled => { root.set-cycle(root.cycle-off, root.cycle-trans, root.cycle-anc); } }
+                    }
+                }
+                Card {
+                    title: "Battery history";
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle { width: 10px; height: 3px; y: (parent.height - 3px) / 2; background: Theme.ok; }
+                        Text { text: "Left"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                        Rectangle { width: 10px; height: 3px; y: (parent.height - 3px) / 2; background: Palette.accent-background; }
+                        Text { text: "Right"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Seg { text: "24 h"; min-height: 24px; horizontal-stretch: 0; width: 52px; selected: root.hist-hours == 24; clicked => { root.set-hist-hours(24); } }
+                        Seg { text: "7 d"; min-height: 24px; horizontal-stretch: 0; width: 52px; selected: root.hist-hours == 168; clicked => { root.set-hist-hours(168); } }
+                    }
+                    Rectangle {
+                        height: 70px;
+                        border-radius: 4px;
+                        background: Theme.chip;
+                        if root.hist-note == "": Rectangle { y: parent.height / 2; height: 1px; background: Theme.muted; opacity: 0.3; }
+                        Path {
+                            width: parent.width; height: parent.height;
+                            viewbox-width: 1000; viewbox-height: 100;
+                            commands: root.hist-left; stroke: Theme.ok; stroke-width: 2px;
+                        }
+                        Path {
+                            width: parent.width; height: parent.height;
+                            viewbox-width: 1000; viewbox-height: 100;
+                            commands: root.hist-right; stroke: Palette.accent-background; stroke-width: 2px;
+                        }
+                        Text {
+                            text: root.hist-note; color: Theme.muted; font-size: 12px;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            if root.page == 1: PageScroll {
+                Card {
+                    title: "Equalizer";
+                    Switch { text: "Dynamic audio"; enabled: root.connected; checked <=> root.dyn;
+                        toggled => { root.set-dyn(self.checked); } }
+
+                    if root.dyn: VerticalLayout {
+                        spacing: 2px;
+                        for row[i] in root.dyn-rows: HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: row.label; width: 40px; vertical-alignment: center; }
+                            s := Slider {
+                                minimum: row.lo; maximum: row.hi; value: row.value; step: 1;
+                                enabled: root.connected;
+                                released(v) => { root.set-dyn-band(i + 1, round(v)); }
+                            }
+                            Signed { value: round(s.value); vertical-alignment: center; }
+                        }
+                    }
+
+                    if !root.dyn: VerticalLayout {
+                        spacing: 3px;
+                        HorizontalLayout {
+                            spacing: 3px;
+                            Seg { text: "Original"; selected: root.eq == 0; enabled: root.connected; clicked => { root.set-eq(0); } }
+                            Seg { text: "Deep Bass"; selected: root.eq == 1; enabled: root.connected; clicked => { root.set-eq(1); } }
+                            Seg { text: "Serenade"; selected: root.eq == 2; enabled: root.connected; clicked => { root.set-eq(2); } }
+                            Seg { text: "Clear Bass"; selected: root.eq == 3; enabled: root.connected; clicked => { root.set-eq(3); } }
+                            Seg { text: "Custom"; selected: root.eq == 4; enabled: root.connected; clicked => { root.set-eq(4); } }
+                        }
+                        if root.eq == 4: VerticalLayout {
+                            padding-top: 8px;
+                            spacing: 4px;
+                            if root.custom-names.length > 1: ComboBox {
+                                model: root.custom-names; current-index: root.custom-index; enabled: root.connected;
+                                selected => { root.custom-select(self.current-index); }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                LineEdit { text <=> root.custom-edit-name; placeholder-text: "EQ name"; enabled: root.connected; }
+                                if root.has-custom: Button { text: "Rename"; enabled: root.connected; clicked => { root.custom-rename(root.custom-edit-name); } }
+                                Button { text: "New"; enabled: root.connected; clicked => { root.custom-new(root.custom-edit-name); } }
+                                if root.has-custom: Button { text: "Delete"; enabled: root.connected; clicked => { root.custom-delete(); } }
+                            }
+                        }
+                        if root.eq == 4 && root.has-custom: VerticalLayout {
+                            spacing: 4px;
+                            Text { text: "Gain (dB)"; color: Theme.muted; font-size: 12px; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                for gain[i] in root.custom-gains: VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    cs := Slider {
+                                        orientation: vertical; height: 96px;
+                                        minimum: root.custom-lo; maximum: root.custom-hi; value: gain; step: 1;
+                                        enabled: root.connected;
+                                        released(v) => { root.set-custom-gain(i, round(v)); }
+                                    }
+                                    Signed { value: round(cs.value); horizontal-alignment: center; }
+                                    Text { text: root.freq-labels[i]; color: Theme.muted; font-size: 11px; horizontal-alignment: center; }
+                                }
+                            }
+                        }
+                        if root.eq == 4 && !root.has-custom: Text {
+                            text: "No custom EQ yet. Type a name and press New.";
+                            color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                        }
+                    }
+
+                    Switch { text: "Volume enhancer"; enabled: root.connected; checked <=> root.boost;
+                        toggled => { root.set-boost(self.checked); } }
+                }
+            }
+            if root.page == 2: PageScroll {
+                Card {
+                    title: "Gesture assignments";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Left bud"; color: Theme.muted; font-size: 12px; horizontal-stretch: 1; }
+                        Text { text: "Right bud"; color: Theme.muted; font-size: 12px; horizontal-stretch: 1; }
+                    }
+                    for row[i] in root.gestures: VerticalLayout {
+                        spacing: 3px;
+                        Text { text: row.label; font-size: 12px; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ComboBox {
+                                horizontal-stretch: 1; min-width: 0; model: root.actions; current-index: row.left; enabled: root.connected;
+                                selected => { root.set-gesture(0, i, self.current-index); }
+                            }
+                            ComboBox {
+                                horizontal-stretch: 1; min-width: 0; model: root.actions; current-index: row.right; enabled: root.connected;
+                                selected => { root.set-gesture(1, i, self.current-index); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.page == 3: PageScroll {
+                Card {
+                    title: "Earbud preferences";
+                    Switch { text: "Game mode (lower audio latency)"; enabled: root.connected; checked <=> root.game;
+                        toggled => { root.set-game(self.checked); } }
+                    Switch { text: "Dual-device connection (phone + PC at once)"; enabled: root.connected; checked <=> root.dual;
+                        toggled => { root.set-dual(self.checked); } }
+                    if root.has-wind: Switch { text: "Wind noise reduction"; enabled: root.connected; checked <=> root.wind;
+                        toggled => { root.set-wind(self.checked); } }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button {
+                            text: root.ringing ? "Stop ringing" : "Find my buds";
+                            enabled: root.connected;
+                            clicked => { root.find-buds(!root.ringing); }
+                        }
+                        Text { text: "Plays a loud tone from the buds"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    }
+                }
+                Card {
+                    title: "Windows playback & startup";
+                    Switch { text: "Start with Windows (in the tray)"; checked <=> root.autostart;
+                        toggled => { root.set-autostart(self.checked); } }
+                    Switch { text: "Pause music when a bud goes in the case"; checked <=> root.auto-pause;
+                        toggled => { root.set-auto-pause(self.checked); } }
+                    HorizontalLayout {
+                        padding-left: 28px;
+                        Switch { text: "Also resume after both buds were in the case"; checked <=> root.resume-after-both;
+                            enabled: root.auto-pause;
+                            toggled => { root.set-resume-after-both(self.checked); } }
+                    }
+                }
+                Card {
+                    title: "Updates";
+                    Text { text: "Buds Control " + root.app-version; }
+                    if root.update-status != "": Text { text: root.update-status; color: Theme.muted; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        if root.update-available == "": Button {
+                            text: "Check for updates"; enabled: !root.update-busy;
+                            clicked => { root.check-update(); }
+                        }
+                        if root.update-available != "": Button {
+                            text: "Update to " + root.update-available; primary: true; enabled: !root.update-busy;
+                            clicked => { root.install-update(); }
+                        }
+                    }
+                }
+                Card {
+                    title: "Remembered devices";
+                    if root.devices.length == 0: Text { text: "No devices reported"; color: Theme.muted; }
+                    for dev[i] in root.devices: HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            width: 8px; height: 8px; y: (parent.height - self.height) / 2; border-radius: 4px;
+                            background: dev.connected ? Theme.ok : Theme.muted;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Text { text: dev.name + (dev.this-device ? "  (this PC)" : ""); }
+                            Text { text: dev.detail; color: Theme.muted; font-size: 11px; }
+                        }
+                    }
+                }
+                Text { text: root.footer; color: Theme.muted; wrap: word-wrap; }
+            }
+        }
+    }
+}

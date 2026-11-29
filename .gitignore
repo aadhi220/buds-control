@@ -1,0 +1,18 @@
+# Rust
+rust/target/
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/**/build/
+android/local.properties
+*.iml
+
+# Editors
+.idea/
+.vscode/
+
+# Release signing (key and passwords live outside the repo)
+android/signing.properties
+*.jks
+*.keystore

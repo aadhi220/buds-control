@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_description">Battery and noise mode of your earbuds</string>
+    <string name="sc_anc_on">Noise cancelling</string>
+    <string name="sc_anc_transparency">Transparency</string>
+    <string name="sc_anc_off">Noise control off</string>
+</resources>
