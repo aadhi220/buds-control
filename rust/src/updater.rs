@@ -209,4 +209,18 @@ mod network_tests {
         let readme = super::get("https://github.com/rust-lang/rust/raw/main/README.md").expect("redirected get");
         assert!(readme.len() > 1000);
     }
+
+    /// The project's own latest release: found by `check`, and its exe matches SHA256SUMS.txt.
+    #[test]
+    #[ignore]
+    fn own_release_downloads_and_verifies() {
+        let v = super::check().expect("latest release");
+        let base = format!("https://github.com/{}/releases/download/v{v}", super::REPO);
+        let name = format!("BudsControl-{v}-windows-x64.exe");
+        let sums = String::from_utf8(super::get(&format!("{base}/SHA256SUMS.txt")).unwrap()).unwrap();
+        let expected = sums.lines().find(|l| l.ends_with(&name)).and_then(|l| l.split_whitespace().next()).unwrap();
+        let exe = super::get(&format!("{base}/{name}")).unwrap();
+        assert_eq!(super::sha256_hex(&exe), expected);
+        println!("latest {v}: {} bytes, checksum ok", exe.len());
+    }
 }
