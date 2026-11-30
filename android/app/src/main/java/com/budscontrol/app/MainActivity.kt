@@ -80,6 +80,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.text.font.FontFamily
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
@@ -181,7 +191,8 @@ private fun DeviceHeader(state: BudsState, onConnect: () -> Unit, onAllow: () ->
     val status = when (state.link) {
         Link.NoPermission -> "Bluetooth permission needed"
         Link.BluetoothOff -> "Bluetooth is off"
-        Link.NoDevice -> "No paired earbuds"
+        Link.Choose -> "Choose your buds"
+        Link.NoDevice -> "Your buds aren't paired anymore"
         Link.Waiting -> "Waiting for buds to connect…"
         Link.Connecting -> "Connecting…"
         Link.Connected -> "Connected"
@@ -249,7 +260,7 @@ private fun BatterySummary(state: BudsState) {
             if (state.battery.all { it == null }) {
                 Text(when (state.link) {
                     Link.Connected -> "Waiting for battery levels…"
-                    Link.NoDevice -> "Pair your buds in Android’s Bluetooth settings to see their battery levels."
+                    Link.NoDevice, Link.Choose -> "Choose your buds to see their battery levels."
                     else -> "Battery levels appear when your buds connect."
                 },
                     style = MaterialTheme.typography.bodyMedium)
@@ -324,6 +335,15 @@ fun BudsScreen(s: BudsState, link: BudsLink, askPermission: () -> Unit) {
         if (ringing) { kotlinx.coroutines.delay(30_000); link.findBuds(false); ringing = false }
     }
 
+    var picking by rememberSaveable { mutableStateOf(false) }
+    if (picking || s.link == Link.Choose || s.link == Link.NoDevice) {
+        BudsPicker(link, canCancel = picking && s.link != Link.Choose) { address ->
+            picking = false
+            if (address != null && address != s.address) link.select(address)
+        }
+        return
+    }
+
     val destinations = listOf("Buds", "Sound", "Settings")
     var page by rememberSaveable { mutableStateOf(0) }
     val scrollPositions = listOf(rememberLazyListState(), rememberLazyListState(), rememberLazyListState())
@@ -343,6 +363,13 @@ fun BudsScreen(s: BudsState, link: BudsLink, askPermission: () -> Unit) {
                 DeviceHeader(s, onConnect = { link.connectNow() }, onAllow = askPermission)
             }
             if (page == 0) {
+                val untested = s.productId != null && Protocol.testedModel(s.productId) == null
+                if (untested) item(key = "untested") {
+                    Section("These buds aren't tested yet") {
+                        Muted("Controls they don't have will do nothing. You can help add full support: make a device report and send it with a request.")
+                        OutlinedButton(onClick = { page = 2 }) { Text("Help add support") }
+                    }
+                }
                 item(key = "battery") { BatterySummary(s) }
                 item(key = "noise") {
                     Section("Noise control") {
@@ -495,6 +522,20 @@ fun BudsScreen(s: BudsState, link: BudsLink, askPermission: () -> Unit) {
                 }
             }
             if (page == 2) {
+                item(key = "yourBuds") {
+                    Section("Your buds") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(s.name.ifEmpty { "realme Buds" })
+                                s.productId?.let { id ->
+                                    val tested = if (Protocol.testedModel(id) != null) "tested" else "not tested yet"
+                                    Muted("Model ID %06X · $tested".format(id), size = 12)
+                                }
+                            }
+                            OutlinedButton(onClick = { picking = true }) { Text("Change buds") }
+                        }
+                    }
+                }
                 item(key = "touch") {
                     Section("Touch controls") {
                         Protocol.GESTURES.forEach { (gesture, label) ->
@@ -549,6 +590,7 @@ fun BudsScreen(s: BudsState, link: BudsLink, askPermission: () -> Unit) {
                         }
                     }
                 }
+                item(key = "support") { SupportSection(s, link) }
                 item(key = "updates") { UpdatesSection() }
                 if (s.firmware.isNotEmpty()) item(key = "firmware") {
                     Muted("Firmware ${s.firmware}", Modifier.fillMaxWidth(), size = 12)
@@ -700,5 +742,141 @@ private fun UpdatesSection() {
                 }
             }) { Text("Update to $latest") }
         }
+    }
+}
+
+/**
+ * Pick the buds to control: paired buds connected right now first. [onDone] gets the chosen
+ * address, or null for Cancel.
+ */
+@Composable
+private fun BudsPicker(link: BudsLink, canCancel: Boolean, onDone: (String?) -> Unit) {
+    val ctx = LocalContext.current
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    var devices by remember { mutableStateOf(link.pairedDevices(showAll)) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(showAll) {
+        while (true) {
+            devices = link.pairedDevices(showAll)
+            if (selected == null) selected = devices.firstOrNull { it.connected && Protocol.looksLikeBuds(it.name) }?.address
+            kotlinx.coroutines.delay(3_000)
+        }
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Text("Choose your buds", Modifier.padding(top = 8.dp).semantics { heading() },
+                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+        }
+        item {
+            Section("Paired with this phone") {
+                Muted("Pick the earbuds Buds Control should use. Buds that are connected right now are listed first.")
+                if (devices.isEmpty()) {
+                    Text(if (showAll) "No Bluetooth devices are paired with this phone."
+                        else "No realme, OPPO or OnePlus buds are paired with this phone. Pair them in Bluetooth settings first.")
+                }
+                devices.forEach { d ->
+                    val kind = when {
+                        Protocol.testedName(d.name) -> "Tested"
+                        Protocol.looksLikeBuds(d.name) -> "Not tested yet"
+                        else -> "Other Bluetooth device"
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                            .selectable(selected == d.address, role = Role.RadioButton) { selected = d.address },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = selected == d.address, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(d.name)
+                            Muted("${if (d.connected) "Connected" else "Paired, not connected"} · $kind", size = 12)
+                        }
+                        Box(Modifier.size(8.dp).background(if (d.connected) Ok else MaterialTheme.colorScheme.outline, CircleShape))
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(showAll, role = Role.Checkbox) { showAll = it; selected = null },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = showAll, onCheckedChange = null)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Show all paired devices (for renamed buds)")
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = selected != null, onClick = { onDone(selected) }) { Text("Use these buds") }
+                    OutlinedButton(onClick = {
+                        ctx.startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+                    }) { Text("Bluetooth settings") }
+                    if (canCancel) TextButton(onClick = { onDone(null) }) { Text("Cancel") }
+                }
+            }
+        }
+        item {
+            Section("Other buds") {
+                Muted("Buds Control is tested with the realme Buds T310. Other realme, OPPO and OnePlus buds often use the same controls, so try yours. If something doesn't work, Settings can make a report for a support request.")
+            }
+        }
+    }
+}
+
+/** Device report for buds that aren't tested yet, plus how to ask for support. */
+@Composable
+private fun SupportSection(s: BudsState, link: BudsLink) {
+    val ctx = LocalContext.current
+    var report by rememberSaveable { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    fun open(url: String) = runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    fun copy(): Boolean = runCatching {
+        ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Buds Control device report", report))
+    }.isSuccess
+    Section("Support for new buds") {
+        Muted("For buds that aren't tested yet: make a device report and attach it to a request on GitHub. The report only reads from the buds, and leaves out Bluetooth addresses and device names.")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = s.link == Link.Connected && !busy, onClick = {
+                busy = true
+                status = "Reading the buds. This takes up to a minute and changes nothing on them."
+                val main = android.os.Handler(android.os.Looper.getMainLooper())
+                link.probe(Report.requests()) { results ->
+                    val st = link.state.value
+                    val text = Report.format(
+                        Report.Info(Updater.currentVersion(ctx), "Android", st.name, st.firmware, st.productId),
+                        results, st.address,
+                    )
+                    main.post { report = text; busy = false; status = "Done. Check it, then share it or open a request." }
+                }
+            }) { Text(if (busy) "Reading the buds…" else "Create device report") }
+            OutlinedButton(onClick = { open(Report.GUIDE_URL) }) { Text("How to request support") }
+        }
+        if (status.isNotEmpty()) Muted(status, size = 12)
+        if (report.isNotEmpty()) {
+            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                SelectionContainer {
+                    Text(report, Modifier.padding(12.dp).heightIn(max = 260.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    if (copy()) status = "The report is copied. Paste it into the request form."
+                    open(Report.ISSUE_URL)
+                }) { Text("Open a request") }
+                OutlinedButton(onClick = {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report)
+                    ctx.startActivity(Intent.createChooser(send, "Share device report"))
+                }) { Text("Share") }
+                TextButton(onClick = { if (copy()) status = "Copied." }) { Text("Copy") }
+            }
+        }
+        Muted("To capture what the official app sends (needed for new features), turn on \"Bluetooth HCI snoop log\" in Developer options. The guide explains each step.", size = 12)
+        TextButton(onClick = {
+            runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                .onFailure { status = "Developer options are off. Turn them on first: see the guide." }
+        }) { Text("Open Developer options") }
     }
 }

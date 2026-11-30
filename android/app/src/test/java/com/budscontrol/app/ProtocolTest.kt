@@ -91,4 +91,31 @@ class ProtocolTest {
         assertEquals("03 fa 06 04 00", Protocol.customEqDelete(eq).payload.hex())
         assertTrue(Protocol.customEqAdd("Mine", List(6) { 0 }).payload.hex().startsWith("01 fa 06 00 04 4d 69 6e 65 06"))
     }
+
+    @Test fun models() {
+        assertEquals(0x063C12, Protocol.parseProductId(hex("00 12 3c 06")))
+        assertNull(Protocol.parseProductId(hex("00 12")))
+        assertEquals("realme Buds T310", Protocol.testedModel(0x063C12))
+        assertTrue(Protocol.testedName("realme Buds T310") && !Protocol.testedName("realme Buds Air 6"))
+        assertTrue(Protocol.looksLikeBuds("OPPO Enco Air3") && !Protocol.looksLikeBuds("Keyboard"))
+    }
+
+    @Test fun reportHidesAddressesAndNames() {
+        val r = Report.requests()
+        assertTrue(r.all { it.code shr 8 == 0x01 || it.code == 0x0200 })
+        assertTrue(r.none { it.code == 0x0129 })
+        val results = listOf(
+            Protocol.req(0x0103) to hex("00 12 3c 06"),
+            Protocol.req(0x0112) to hex("00 01 02 00 00 00 00 01 06 02 01 03 50 43 31"),
+            Protocol.req(0x0107) to hex("00 09 00 00 00 00 02 aa 02 00 00 00 00 01"),
+            Protocol.req(0x0113) to null,
+        )
+        val text = Report.format(Report.Info("1.5.0", "Android", "My buds", "1.0", 0x063C12), results, "02:00:00:00:00:09")
+        assertTrue(text, text.contains("Product ID: 063C12 (tested)"))
+        assertTrue(text.contains("Bluetooth name: (renamed)"))
+        assertTrue(text.contains("0112 -> (list of 1 remembered devices, left out)"))
+        assertTrue(text, text.contains("0107 -> 00 <address> aa <address>"))
+        assertTrue(text.contains("No reply: 0113"))
+        assertTrue(!text.contains("PC1"))
+    }
 }

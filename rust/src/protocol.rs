@@ -383,6 +383,30 @@ pub fn parse_custom_eqs(p: &[u8]) -> Vec<CustomEq> {
     out
 }
 
+/// Buds this app has been tested with, by the product ID they report (`0103`).
+pub const TESTED_MODELS: [(u32, &str); 1] = [(0x063C12, "realme Buds T310")];
+
+pub fn tested_model(product_id: u32) -> Option<&'static str> {
+    TESTED_MODELS.iter().find(|(id, _)| *id == product_id).map(|(_, name)| *name)
+}
+
+/// True when a tested model has this Bluetooth name (before connecting we only know the name).
+pub fn tested_name(name: &str) -> bool {
+    TESTED_MODELS.iter().any(|(_, n)| n.eq_ignore_ascii_case(name.trim()))
+}
+
+/// Bluetooth names of the buds that speak this protocol (realme, OPPO and OnePlus share it).
+pub fn looks_like_buds(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    ["realme buds", "realme air", "oppo enco", "oneplus buds", "oneplus nord buds"].iter().any(|p| n.starts_with(p))
+}
+
+/// `<status> <id: 3 bytes LE>`, e.g. `00 12 3c 06` = `063C12`.
+pub fn parse_product_id(p: &[u8]) -> Option<u32> {
+    let b = p.get(1..4)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], 0]))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairedDevice {
     pub mac: u64,
@@ -454,6 +478,16 @@ mod tests {
         let f = FrameDecoder::default().feed(&hex(s));
         assert_eq!(f.len(), 1);
         f.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn models() {
+        assert_eq!(parse_product_id(&hex("00 12 3c 06")), Some(0x063C12));
+        assert_eq!(parse_product_id(&hex("00 12")), None);
+        assert_eq!(tested_model(0x063C12), Some("realme Buds T310"));
+        assert_eq!(tested_model(0x000001), None);
+        assert!(tested_name("realme Buds T310") && !tested_name("realme Buds Air 6"));
+        assert!(looks_like_buds("realme Buds Air 6") && looks_like_buds("OPPO Enco Air3") && !looks_like_buds("Keyboard"));
     }
 
     #[test]

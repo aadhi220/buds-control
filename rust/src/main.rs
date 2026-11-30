@@ -1,11 +1,13 @@
 #![windows_subsystem = "windows"]
 
 mod client;
+mod desktop;
 mod history;
 mod installer;
 mod media;
 mod settings;
 mod protocol;
+mod report;
 mod tray;
 mod updater;
 mod winbt;
@@ -30,6 +32,8 @@ const RING_SECONDS: u64 = 30;
 const CASE_SETTLE: Duration = Duration::from_secs(1);
 /// Only resume if the bud comes back out within this time.
 const RESUME_WINDOW: Duration = Duration::from_secs(10 * 60);
+const ISSUE_URL: &str = "https://github.com/aadhi220/buds-control/issues/new?template=new-buds.yml";
+const GUIDE_URL: &str = "https://github.com/aadhi220/buds-control#request-support-for-other-buds";
 
 /// Case-based auto-pause: a bud going into the case pauses this PC's media; taking it out again resumes
 /// what was paused. The T310 has no in-ear sensor, so the case is the only reliable signal.
@@ -100,6 +104,73 @@ thread_local! {
     static LOW_ALERTED: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
     static AUTO_PAUSE: RefCell<AutoPause> = RefCell::new(AutoPause::default());
+    /// The devices listed in the buds picker, in the order shown.
+    static CHOICES: RefCell<Vec<winbt::Device>> = const { RefCell::new(Vec::new()) };
+    /// The picker was opened from Settings ("Change buds").
+    static PICKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The buds saved in settings, as a Bluetooth address.
+fn saved_buds() -> Option<u64> {
+    settings::get_str("device").and_then(|v| u64::from_str_radix(&v, 16).ok())
+}
+
+/// Earlier versions picked the buds by name without asking. Keep using those buds after an
+/// update (there is battery history), so the picker only appears on a real first run.
+fn migrate_saved_buds() -> Option<u64> {
+    if let Some(a) = saved_buds() {
+        return Some(a);
+    }
+    if !history::dir().join("battery.csv").exists() {
+        return None;
+    }
+    let dev = winbt::buds_candidates().into_iter().next()?;
+    settings::set_str("device", &format!("{:012X}", dev.address));
+    Some(dev.address)
+}
+
+/// Fill the buds picker: buds connected to this PC first, then other paired buds
+/// (and with "show all", every paired device). Keeps the current selection.
+fn refresh_choices(ui: &AppWindow) {
+    let mut devices = if ui.get_show_all_devices() { winbt::paired_devices() } else { winbt::buds_candidates() };
+    devices.sort_by_key(|d| (!p::looks_like_buds(&d.name), !d.connected));
+    let selected = CHOICES.with(|c| c.borrow().get(ui.get_choice() as usize).map(|d| d.address));
+    let want = selected.or(Some(current().address).filter(|a| *a != 0)).or_else(|| {
+        devices.iter().find(|d| d.connected && p::looks_like_buds(&d.name)).map(|d| d.address)
+    });
+    let rows: Vec<BudsChoice> = devices
+        .iter()
+        .map(|d| {
+            let link = if d.connected { "Connected to this PC" } else { "Paired, not connected" };
+            let kind = if p::tested_name(&d.name) {
+                "Tested"
+            } else if p::looks_like_buds(&d.name) {
+                "Not tested yet"
+            } else {
+                "Other Bluetooth device"
+            };
+            BudsChoice {
+                name: if d.name.is_empty() { winbt::format_mac(d.address).into() } else { d.name.as_str().into() },
+                detail: format!("{link} · {kind}").into(),
+                connected: d.connected,
+            }
+        })
+        .collect();
+    let index = want.and_then(|a| devices.iter().position(|d| d.address == a)).map_or(-1, |i| i as i32);
+    CHOICES.with(|c| *c.borrow_mut() = devices);
+    ui.set_choices(model(rows));
+    ui.set_choice(index);
+}
+
+fn set_choosing(ui: &AppWindow, s: &State) {
+    let picking = PICKING.with(Cell::get);
+    let on = picking || matches!(s.link, Link::Choose | Link::NoDevice);
+    if on && !ui.get_choosing() {
+        ui.set_choice(-1);
+        refresh_choices(ui);
+    }
+    ui.set_choosing(on);
+    ui.set_can_cancel_choose(picking && s.link != Link::Choose);
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -180,7 +251,8 @@ fn apply(ui: &AppWindow, s: &State, prev: Option<&State>) {
     ui.set_link_text(
         match s.link {
             Link::Searching => "Looking for paired buds…",
-            Link::NoDevice => "No realme buds paired with this PC",
+            Link::Choose => "No buds chosen yet",
+            Link::NoDevice => "Your buds aren't paired with this PC anymore",
             Link::Waiting => "Waiting for buds to connect to this PC…",
             Link::Connecting => "Connecting…",
             Link::Connected => "Connected",
@@ -197,6 +269,16 @@ fn apply(ui: &AppWindow, s: &State, prev: Option<&State>) {
     if !s.firmware.is_empty() {
         ui.set_footer(format!("Firmware {}", s.firmware).into());
     }
+    ui.set_model_text(
+        match s.product_id {
+            Some(id) if p::tested_model(id).is_some() => format!("Model ID {id:06X} · tested"),
+            Some(id) => format!("Model ID {id:06X} · not tested yet"),
+            None => String::new(),
+        }
+        .into(),
+    );
+    ui.set_untested(s.product_id.is_some_and(|id| p::tested_model(id).is_none()));
+    set_choosing(ui, s);
 
     if changed(|s| format!("{:?}{:?}", s.battery, s.wear)) {
         let cells = ["Left", "Right", "Case"]
@@ -365,7 +447,7 @@ fn main() -> Result<(), slint::PlatformError> {
     refresh_history(&ui);
 
     let weak = ui.as_weak();
-    let client = Client::start(move |state| {
+    let client = Client::start(migrate_saved_buds(), move |state| {
         let weak = weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
@@ -434,6 +516,98 @@ fn main() -> Result<(), slint::PlatformError> {
             refresh_history(&ui);
         }
     });
+
+    // Buds picker
+    let w = ui.as_weak();
+    ui.on_refresh_choices(move || {
+        if let Some(ui) = w.upgrade() {
+            refresh_choices(&ui);
+        }
+    });
+    let choices_timer = Timer::default();
+    let w = ui.as_weak();
+    choices_timer.start(slint::TimerMode::Repeated, Duration::from_secs(3), move || {
+        if let Some(ui) = w.upgrade().filter(|ui| ui.get_choosing() && ui.window().is_visible()) {
+            refresh_choices(&ui);
+        }
+    });
+    let w = ui.as_weak();
+    ui.on_change_buds(move || {
+        let Some(ui) = w.upgrade() else { return };
+        PICKING.with(|p| p.set(true));
+        set_choosing(&ui, &current());
+    });
+    let w = ui.as_weak();
+    ui.on_cancel_choose(move || {
+        let Some(ui) = w.upgrade() else { return };
+        PICKING.with(|p| p.set(false));
+        set_choosing(&ui, &current());
+    });
+    let (w, c) = (ui.as_weak(), client.clone());
+    ui.on_choose(move |index| {
+        let Some(ui) = w.upgrade() else { return };
+        let Some(dev) = CHOICES.with(|c| c.borrow().get(index as usize).cloned()) else { return };
+        settings::set_str("device", &format!("{:012X}", dev.address));
+        PICKING.with(|p| p.set(false));
+        ui.set_choosing(false);
+        ui.set_report("".into());
+        ui.set_report_status("".into());
+        if dev.address != current().address {
+            ui.set_device_name(dev.name.as_str().into());
+            AUTO_PAUSE.with(|ap| *ap.borrow_mut() = AutoPause::default());
+            c.select(dev.address);
+        }
+    });
+    ui.on_open_bluetooth_settings(|| desktop::open("ms-settings:bluetooth"));
+
+    // Device report for buds that aren't tested yet
+    let (w, c) = (ui.as_weak(), client.clone());
+    ui.on_make_report(move || {
+        let Some(ui) = w.upgrade() else { return };
+        if current().link != Link::Connected {
+            return;
+        }
+        ui.set_report_busy(true);
+        ui.set_report_status("Reading the buds. This takes up to a minute and changes nothing on them.".into());
+        let rx = c.probe(report::requests());
+        let w = ui.as_weak();
+        std::thread::spawn(move || {
+            let result = rx.recv_timeout(Duration::from_secs(120));
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = w.upgrade() else { return };
+                ui.set_report_busy(false);
+                let Ok(results) = result else {
+                    ui.set_report_status("The buds disconnected before the report was done. Try again.".into());
+                    return;
+                };
+                let s = current();
+                let info = report::Info {
+                    app: updater::CURRENT,
+                    platform: "Windows",
+                    name: &s.name,
+                    firmware: &s.firmware,
+                    product_id: s.product_id,
+                };
+                ui.set_report(report::format(&info, &results, s.address).into());
+                ui.set_report_status("Done. Check it, then open a request and paste it in.".into());
+            });
+        });
+    });
+    let w = ui.as_weak();
+    ui.on_copy_report(move || {
+        let Some(ui) = w.upgrade() else { return };
+        let ok = desktop::copy_text(&ui.get_report());
+        ui.set_report_status(if ok { "Copied." } else { "Couldn't copy. Select the text and press Ctrl+C." }.into());
+    });
+    let w = ui.as_weak();
+    ui.on_open_request(move || {
+        let Some(ui) = w.upgrade() else { return };
+        if desktop::copy_text(&ui.get_report()) {
+            ui.set_report_status("The report is copied. Paste it into the request form on GitHub.".into());
+        }
+        desktop::open(ISSUE_URL);
+    });
+    ui.on_open_guide(|| desktop::open(GUIDE_URL));
 
     let c = client.clone();
     let w = ui.as_weak();

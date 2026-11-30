@@ -1,0 +1,52 @@
+name: Support for new buds
+description: Ask for support for realme, OPPO or OnePlus buds that aren't tested yet.
+title: "Support for <model name>"
+labels: ["new buds"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping add your buds! The steps are in the README: [Request support for other buds](https://github.com/aadhi220/buds-control#request-support-for-other-buds).
+        This issue is public. Don't paste a full Android bug report here: it holds personal data.
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The model name on the box or in the official app.
+      placeholder: realme Buds Air 7
+    validations:
+      required: true
+  - type: dropdown
+    id: connects
+    attributes:
+      label: Does Buds Control connect to them?
+      options:
+        - "Yes, and some controls work"
+        - "Yes, but nothing works"
+        - "No, it stays on \"Connecting\" or \"Waiting\""
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Device report
+      description: Settings → Support for new buds → Create device report, then paste it here. Skip this if the app can't connect.
+      render: markdown
+  - type: textarea
+    id: works
+    attributes:
+      label: What works and what doesn't
+      placeholder: |
+        Battery shows correctly.
+        Noise cancelling has three levels in the official app, Buds Control shows none.
+  - type: textarea
+    id: log
+    attributes:
+      label: Bluetooth log (optional, most helpful for new features)
+      description: |
+        Attach `btsnoop_hci.log` (drag the file here) and list what you did in the official app, in order.
+        See the README for how to record it.
+      placeholder: |
+        1. Opened the app
+        2. Noise cancelling: on, then off, then transparency
+        3. EQ: Bass boost, then Balanced

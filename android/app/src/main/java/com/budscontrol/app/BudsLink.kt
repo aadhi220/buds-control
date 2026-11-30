@@ -24,11 +24,18 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-enum class Link { NoPermission, BluetoothOff, NoDevice, Waiting, Connecting, Connected }
+/** `Choose`: no buds picked yet. `NoDevice`: the picked buds are no longer paired. */
+enum class Link { NoPermission, BluetoothOff, Choose, NoDevice, Waiting, Connecting, Connected }
+
+/** A paired device as shown in the buds picker. */
+data class BudsChoice(val address: String, val name: String, val connected: Boolean)
 
 data class BudsState(
     val link: Link = Link.Waiting,
     val name: String = "",
+    val address: String = "",
+    /** The model ID the buds report (`0103`); tells tested models from new ones. */
+    val productId: Int? = null,
     val firmware: String = "",
     val battery: List<Protocol.Battery?> = listOf(null, null, null), // left, right, case
     val wear: List<Int?> = listOf(null, null),
@@ -62,6 +69,9 @@ class BudsLink(private val context: Context) {
     private val wake = LinkedBlockingQueue<Unit>()
     private val responses = LinkedBlockingQueue<Protocol.Frame>()
     private val connected = ConcurrentHashMap.newKeySet<String>()
+    private val probes = LinkedBlockingQueue<Probe>()
+
+    private class Probe(val reqs: List<Req>, val done: (List<Pair<Req, ByteArray?>>) -> Unit)
 
     @Volatile private var stopped = false
     @Volatile private var force = false
@@ -129,6 +139,31 @@ class BudsLink(private val context: Context) {
     fun connectNow() {
         force = true
         wake.offer(Unit)
+    }
+
+    /** Switch to other buds: drops the current link and connects to the new ones. */
+    fun select(address: String) {
+        Prefs.setDevice(context, address)
+        runCatching { socket?.close() }
+        connectNow()
+    }
+
+    /**
+     * Send read-only requests once each (for the device report). [done] runs on the link thread
+     * with the raw replies, null where the buds didn't answer. Only runs while connected.
+     */
+    fun probe(reqs: List<Req>, done: (List<Pair<Req, ByteArray?>>) -> Unit) {
+        probes.offer(Probe(reqs, done))
+        jobs.offer(WAKE)
+    }
+
+    /** Paired devices for the picker: buds connected now first, then other buds, then (with [all]) the rest. */
+    fun pairedDevices(all: Boolean): List<BudsChoice> {
+        if (!hasPermission()) return emptyList()
+        return (adapter?.bondedDevices ?: emptySet())
+            .map { BudsChoice(it.address, it.name ?: it.address, it.address in connected) }
+            .filter { all || Protocol.looksLikeBuds(it.name) }
+            .sortedWith(compareBy({ !Protocol.looksLikeBuds(it.name) }, { !it.connected }, { it.name }))
     }
 
     fun onPermissionChanged() {
@@ -207,13 +242,17 @@ class BudsLink(private val context: Context) {
         }
     }
 
-    private fun findBuds(): BluetoothDevice? = adapter?.bondedDevices
-        ?.filter { d ->
-            val n = d.name?.lowercase() ?: ""
-            n.startsWith("realme buds") || n.startsWith("oppo enco") || n.startsWith("oneplus buds")
-        }
-        ?.sortedBy { it.address !in connected }
-        ?.firstOrNull()
+    /**
+     * The chosen buds' address. Earlier versions picked the buds by name without asking, so after
+     * an update (there is battery history) keep using those and skip the picker.
+     */
+    private fun chosenAddress(): String? {
+        Prefs.device(context)?.let { return it }
+        if (!java.io.File(context.filesDir, "battery.csv").exists()) return null
+        val dev = pairedDevices(all = false).firstOrNull() ?: return null
+        Prefs.setDevice(context, dev.address)
+        return dev.address
+    }
 
     private fun update(f: (BudsState) -> BudsState) = _state.update(f)
 
@@ -223,7 +262,10 @@ class BudsLink(private val context: Context) {
             if (!hasPermission()) { update { it.copy(link = Link.NoPermission) }; waitWake(60); continue }
             val ad = adapter
             if (ad == null || !ad.isEnabled) { update { it.copy(link = Link.BluetoothOff) }; waitWake(60); continue }
-            val dev = findBuds()
+            val address = chosenAddress()
+            if (address == null) { update { it.copy(link = Link.Choose) }; waitWake(60); continue }
+            if (_state.value.address != address) update { BudsState(link = it.link, address = address) }
+            val dev = ad.bondedDevices?.firstOrNull { it.address == address }
             if (dev == null) { update { it.copy(link = Link.NoDevice) }; waitWake(60); continue }
             update { it.copy(name = dev.name ?: "realme Buds") }
             if (dev.address !in connected && !force) {
@@ -273,16 +315,16 @@ class BudsLink(private val context: Context) {
 
         val out = sock.outputStream
         var seq = 0
-        fun request(req: Req): Protocol.Frame? {
+        fun request(req: Req, tries: Int = RETRIES, timeoutMs: Long = REQUEST_TIMEOUT_MS): Protocol.Frame? {
             val want = req.code or Protocol.RESPONSE_BIT
-            repeat(RETRIES) {
+            repeat(tries) {
                 if (linkDead) throw IOException("socket closed")
                 responses.clear()
                 waitingFor = want
                 out.write(Protocol.encode(req.code, req.payload, seq))
                 out.flush()
                 seq = (seq + 1) and 0xFF
-                val frame = responses.poll(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                val frame = responses.poll(timeoutMs, TimeUnit.MILLISECONDS)
                 if (frame === DEAD) throw IOException("socket closed")
                 if (frame != null) { waitingFor = -1; return frame }
             }
@@ -299,6 +341,10 @@ class BudsLink(private val context: Context) {
                 job == null -> if (request(Protocol.req(Cmd.BATTERY_REQ)) == null) throw IOException("no reply to keepalive")
                 job === WAKE -> Unit
                 else -> request(job)
+            }
+            while (true) {
+                val probe = probes.poll() ?: break
+                probe.done(probe.reqs.map { it to request(it, tries = 1, timeoutMs = PROBE_TIMEOUT_MS)?.payload })
             }
         }
     }
@@ -326,6 +372,7 @@ class BudsLink(private val context: Context) {
     }
 
     private fun initJobs() = listOf(
+        Protocol.req(Cmd.PRODUCT_ID_REQ),
         Protocol.req(Cmd.BATTERY_REQ),
         Protocol.req(Cmd.FIRMWARE_REQ),
         Protocol.req(Cmd.STATUS_REQ),
@@ -354,6 +401,7 @@ class BudsLink(private val context: Context) {
         if (!f.isResponse || !f.ok) return
         when (f.code and Protocol.RESPONSE_BIT.inv()) {
             Cmd.BATTERY_REQ -> update { it.copy(battery = Protocol.parseBattery(p)) }
+            Cmd.PRODUCT_ID_REQ -> update { it.copy(productId = Protocol.parseProductId(p)) }
             Cmd.FIRMWARE_REQ -> update { it.copy(firmware = Protocol.parseFirmware(p)) }
             Cmd.STATUS_REQ -> update { it.copy(wear = Protocol.parseStatus(p)) }
             Cmd.TOUCH_REQ -> update { it.copy(gestures = it.gestures + Protocol.parseTouch(p)) }
@@ -407,6 +455,8 @@ class BudsLink(private val context: Context) {
         private const val TAG = "BudsLink"
         private const val REQUEST_TIMEOUT_MS = 2000L
         private const val RETRIES = 3
+        /** The device report asks many things the buds may not know; don't wait long for each. */
+        private const val PROBE_TIMEOUT_MS = 1200L
         private const val KEEPALIVE_MS = 30_000L
         private val WAKE = Req(-1, ByteArray(0))
         private val DEAD = Protocol.Frame(0, -1, 0, ByteArray(0))

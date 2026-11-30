@@ -178,7 +178,8 @@ class BudsService : Service() {
             Link.Connecting -> "Connecting…"
             Link.BluetoothOff -> "Bluetooth is off"
             Link.NoPermission -> "Open the app to allow Bluetooth"
-            Link.NoDevice -> "No realme buds paired"
+            Link.Choose -> "Open the app to choose your buds"
+            Link.NoDevice -> "Your buds aren't paired anymore"
             else -> "Waiting for buds to connect"
         }
         val b = Notification.Builder(this, CHANNEL)

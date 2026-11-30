@@ -16,6 +16,7 @@ object Protocol {
     val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb")
 
     object Cmd {
+        const val PRODUCT_ID_REQ = 0x0103
         const val FIRMWARE_REQ = 0x0105
         const val BATTERY_REQ = 0x0106
         const val TOUCH_REQ = 0x0108
@@ -299,6 +300,24 @@ object Protocol {
         }
         return out
     }
+
+    /** Buds this app has been tested with, by the product ID they report (`0103`). */
+    val TESTED_MODELS = mapOf(0x063C12 to "realme Buds T310")
+
+    fun testedModel(productId: Int): String? = TESTED_MODELS[productId]
+
+    /** True when a tested model has this Bluetooth name (before connecting we only know the name). */
+    fun testedName(name: String) = TESTED_MODELS.values.any { it.equals(name.trim(), ignoreCase = true) }
+
+    /** Bluetooth names of the buds that speak this protocol (realme, OPPO and OnePlus share it). */
+    fun looksLikeBuds(name: String): Boolean {
+        val n = name.trim().lowercase()
+        return listOf("realme buds", "realme air", "oppo enco", "oneplus buds", "oneplus nord buds").any { n.startsWith(it) }
+    }
+
+    /** `<status> <id: 3 bytes LE>`, e.g. `00 12 3c 06` = `063C12`. */
+    fun parseProductId(p: ByteArray): Int? =
+        if (p.size < 4) null else p.u(1) or (p.u(2) shl 8) or (p.u(3) shl 16)
 
     data class PairedDevice(val mac: String, val name: String, val connected: Boolean, val thisDevice: Boolean)
 

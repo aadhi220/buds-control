@@ -15,6 +15,8 @@ use crate::winbt::{self, RfcommSocket};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const REQUEST_RETRIES: usize = 3;
+/// The device report asks many things the buds may not know; don't wait long for each.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const KEEPALIVE_AFTER: Duration = Duration::from_secs(30);
 const WAIT_POLL: Duration = Duration::from_secs(3);
 
@@ -22,6 +24,9 @@ const WAIT_POLL: Duration = Duration::from_secs(3);
 pub enum Link {
     #[default]
     Searching,
+    /// No buds chosen yet: the window shows the buds picker.
+    Choose,
+    /// The chosen buds are no longer paired with this PC.
     NoDevice,
     Waiting,
     Connecting,
@@ -33,6 +38,9 @@ pub struct State {
     pub link: Link,
     pub name: String,
     pub mac: String,
+    pub address: u64,
+    /// The model ID the buds report (`0103`); tells tested models from new ones.
+    pub product_id: Option<u32>,
     pub firmware: String,
     pub battery: [Option<Battery>; 3], // left, right, case
     pub wear: [Option<u8>; 2],
@@ -52,8 +60,13 @@ pub struct State {
     pub last_gesture: Option<(u32, GestureEvent)>,
 }
 
+/// Replies to a list of requests, in order (None = no reply).
+pub type ProbeResult = Vec<(Req, Option<Vec<u8>>)>;
+
 enum Job {
     Req(u16, Vec<u8>),
+    /// Send each request once and hand back the raw replies (for the device report).
+    Probe(Vec<Req>, Sender<ProbeResult>),
     Wake,
 }
 
@@ -68,6 +81,8 @@ struct Inner {
     on_change: Box<dyn Fn(State) + Send + Sync>,
     jobs: Sender<Job>,
     stop: AtomicBool,
+    /// The buds the user picked; None until they choose.
+    chosen: Mutex<Option<u64>>,
     force: (Mutex<bool>, Condvar),
     sock: Mutex<Option<Arc<RfcommSocket>>>,
     pending: (Mutex<Pending>, Condvar),
@@ -81,13 +96,14 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn start(on_change: impl Fn(State) + Send + Sync + 'static) -> Self {
+    pub fn start(chosen: Option<u64>, on_change: impl Fn(State) + Send + Sync + 'static) -> Self {
         let (tx, rx) = channel();
         let inner = Arc::new(Inner {
             state: Mutex::new(State::default()),
             on_change: Box::new(on_change),
             jobs: tx,
             stop: AtomicBool::new(false),
+            chosen: Mutex::new(chosen),
             force: (Mutex::new(false), Condvar::new()),
             sock: Mutex::new(None),
             pending: (Mutex::new(Pending::default()), Condvar::new()),
@@ -114,6 +130,23 @@ impl Client {
         let (lock, cv) = &self.inner.force;
         *lock.lock().unwrap() = true;
         cv.notify_all();
+    }
+
+    /// Switch to other buds: drops the current link and connects to the new ones.
+    pub fn select(&self, address: u64) {
+        *self.inner.chosen.lock().unwrap() = Some(address);
+        if let Some(s) = self.inner.sock.lock().unwrap().as_ref() {
+            s.shutdown();
+        }
+        self.connect_now();
+    }
+
+    /// Send read-only requests once each; the replies arrive on the returned channel
+    /// (only while connected).
+    pub fn probe(&self, reqs: Vec<Req>) -> Receiver<ProbeResult> {
+        let (tx, rx) = channel();
+        let _ = self.inner.jobs.send(Job::Probe(reqs, tx));
+        rx
     }
 
     fn submit(&self, (code, payload): Req) {
@@ -185,6 +218,7 @@ impl Client {
 
 fn init_jobs() -> Vec<Req> {
     let mut jobs = vec![
+        (cmd::PRODUCT_ID_REQ, vec![]),
         (cmd::BATTERY_REQ, vec![]),
         (cmd::FIRMWARE_REQ, vec![]),
         (cmd::STATUS_REQ, vec![]),
@@ -237,15 +271,21 @@ impl Inner {
     }
 
     fn run(self: Arc<Self>, rx: Receiver<Job>) {
-        let mut address = None;
         let mut backoff = Duration::from_secs(2);
         while !self.stopping() {
-            let Some(dev) = winbt::find_buds(address) else {
+            let Some(address) = *self.chosen.lock().unwrap() else {
+                self.update(|s| s.link = Link::Choose);
+                self.wait_force(Duration::from_secs(5));
+                continue;
+            };
+            if self.state.lock().unwrap().address != address {
+                self.update(|s| *s = State { address, ..State::default() });
+            }
+            let Some(dev) = winbt::paired_devices().into_iter().find(|d| d.address == address) else {
                 self.update(|s| s.link = Link::NoDevice);
                 self.wait_force(Duration::from_secs(5));
                 continue;
             };
-            address = Some(dev.address);
             self.update(|s| {
                 s.name = dev.name.clone();
                 s.mac = winbt::format_mac(dev.address);
@@ -298,7 +338,7 @@ impl Inner {
         self.update(|s| s.link = Link::Connected);
         let mut seq = 0u8;
         for (code, payload) in init_jobs() {
-            self.request(sock, &mut seq, code, &payload)?;
+            self.request(sock, &mut seq, code, &payload, REQUEST_RETRIES, REQUEST_TIMEOUT)?;
         }
         while !self.stopping() {
             let idle = KEEPALIVE_AFTER.saturating_sub(self.last_rx.lock().unwrap().elapsed());
@@ -310,20 +350,39 @@ impl Inner {
             if self.link_dead.load(Ordering::SeqCst) {
                 return Err(LinkLost);
             }
-            if let Job::Req(code, payload) = job {
-                let got = self.request(sock, &mut seq, code, &payload)?;
-                if keepalive && got.is_none() {
-                    return Err(LinkLost);
+            match job {
+                Job::Req(code, payload) => {
+                    let got = self.request(sock, &mut seq, code, &payload, REQUEST_RETRIES, REQUEST_TIMEOUT)?;
+                    if keepalive && got.is_none() {
+                        return Err(LinkLost);
+                    }
                 }
+                Job::Probe(reqs, tx) => {
+                    let mut out = Vec::with_capacity(reqs.len());
+                    for (code, payload) in reqs {
+                        let got = self.request(sock, &mut seq, code, &payload, 1, PROBE_TIMEOUT)?;
+                        out.push(((code, payload), got.map(|f| f.payload)));
+                    }
+                    let _ = tx.send(out);
+                }
+                Job::Wake => {}
             }
         }
         Ok(())
     }
 
-    fn request(&self, sock: &RfcommSocket, seq: &mut u8, code: u16, payload: &[u8]) -> Result<Option<Frame>, LinkLost> {
+    fn request(
+        &self,
+        sock: &RfcommSocket,
+        seq: &mut u8,
+        code: u16,
+        payload: &[u8],
+        tries: usize,
+        timeout: Duration,
+    ) -> Result<Option<Frame>, LinkLost> {
         let want = code | p::RESPONSE_BIT;
         let (lock, cv) = &self.pending;
-        for _ in 0..REQUEST_RETRIES {
+        for _ in 0..tries {
             if self.link_dead.load(Ordering::SeqCst) {
                 return Err(LinkLost);
             }
@@ -332,7 +391,7 @@ impl Inner {
             *seq = seq.wrapping_add(1);
             let guard = lock.lock().unwrap();
             let (mut guard, _) = cv
-                .wait_timeout_while(guard, REQUEST_TIMEOUT, |pd| {
+                .wait_timeout_while(guard, timeout, |pd| {
                     pd.frame.is_none() && !self.link_dead.load(Ordering::SeqCst)
                 })
                 .unwrap();
@@ -378,6 +437,7 @@ impl Inner {
         }
         match f.code & !p::RESPONSE_BIT {
             cmd::BATTERY_REQ => self.update(|s| s.battery = p::parse_battery(pl)),
+            cmd::PRODUCT_ID_REQ => self.update(|s| s.product_id = p::parse_product_id(pl)),
             cmd::FIRMWARE_REQ => self.update(|s| s.firmware = p::parse_firmware(pl)),
             cmd::STATUS_REQ => self.update(|s| s.wear = p::parse_status(pl)),
             cmd::TOUCH_REQ => self.update(|s| s.gestures.extend(p::parse_touch(pl))),

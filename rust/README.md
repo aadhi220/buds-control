@@ -40,6 +40,10 @@ cargo test
 
 **Auto-pause:** putting a bud in the case pauses whatever is playing on this PC; taking it out again (within 10 minutes) resumes it. If both buds went into the case, it stays paused unless "Also resume after both buds were in the case" is on. The T310 has no in-ear sensor, so the case is the signal. It's reported instantly, so no polling is needed.
 
+**Choosing buds:** on first start the window lists the paired buds, connected ones first, and saves the choice as `device=<address>` in `%APPDATA%\BudsControl\settings.txt`. Settings → **Change buds** switches. Users of earlier versions (who already have battery history) keep their buds without being asked.
+
+**Device report:** Settings → **Support for new buds** sends read-only queries (`0100`–`0130`, `0200`) once each and shows the replies as hex, with Bluetooth addresses and the remembered-devices list left out. Code in `src/report.rs`.
+
 **Updates:** Settings → **Check for updates** reads the latest GitHub release, downloads the exe and `SHA256SUMS.txt`, and installs only if the checksum matches. It renames the running exe to `.exe.old`, puts the new one in place and restarts. It uses WinHTTP and BCrypt from Windows, so there are no extra libraries.
 
 **Battery history:** saved to `%APPDATA%\BudsControl\battery.csv` (one line per change) and shown as a 24 h / 7 d chart.

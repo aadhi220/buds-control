@@ -56,23 +56,15 @@ pub fn paired_devices() -> Vec<Device> {
     out
 }
 
-/// The paired realme/OPPO/OnePlus buds, preferring `preferred` and then a connected one.
-pub fn find_buds(preferred: Option<u64>) -> Option<Device> {
+/// The paired realme/OPPO/OnePlus buds, connected ones first.
+pub fn buds_candidates() -> Vec<Device> {
     let devices = paired_devices();
-    if let Some(addr) = preferred {
-        if let Some(d) = devices.iter().find(|d| d.address == addr) {
-            return Some(d.clone());
-        }
-    }
     let mut candidates: Vec<Device> = devices
         .into_iter()
-        .filter(|d| {
-            let n = d.name.to_lowercase();
-            n.starts_with("realme buds") || n.starts_with("oppo enco") || n.starts_with("oneplus buds")
-        })
+        .filter(|d| crate::protocol::looks_like_buds(&d.name))
         .collect();
     candidates.sort_by_key(|d| !d.connected);
-    candidates.into_iter().next()
+    candidates
 }
 
 fn winsock_init() {

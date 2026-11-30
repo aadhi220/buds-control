@@ -1,9 +1,10 @@
-import { Palette, CheckBox, Switch, Slider, ComboBox, Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { Palette, CheckBox, Switch, Slider, ComboBox, Button, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
 
 export struct BatteryCell { label: string, level: int, note: string }
 export struct DynRow { label: string, value: int, lo: int, hi: int }
 export struct GestureRow { label: string, left: int, right: int }
 export struct DeviceRow { name: string, detail: string, connected: bool, this-device: bool }
+export struct BudsChoice { name: string, detail: string, connected: bool }
 
 global Theme {
     out property <brush> muted: Palette.foreground.transparentize(0.30);
@@ -117,6 +118,40 @@ component PageScroll inherits ScrollView {
     }
 }
 
+/// One paired device in the buds picker; click to select it, double-click to use it.
+component ChoiceRow inherits Rectangle {
+    in property <BudsChoice> item;
+    in property <bool> selected;
+    callback pick;
+    callback use;
+    min-height: 52px;
+    border-radius: 6px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Palette.accent-background : Palette.foreground.transparentize(0.88);
+    background: touch.has-hover ? Palette.foreground.transparentize(0.95) : transparent;
+    accessible-role: button;
+    accessible-label: root.item.name + ", " + root.item.detail;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.pick(); }
+    HorizontalLayout {
+        padding: 10px; padding-left: 14px; spacing: 12px;
+        Rectangle {
+            width: 10px; height: 10px; y: (parent.height - self.height) / 2; border-radius: 5px;
+            background: root.item.connected ? Theme.ok : Theme.muted;
+        }
+        VerticalLayout {
+            alignment: center;
+            Text { text: root.item.name; font-weight: root.selected ? 600 : 400; overflow: elide; }
+            Text { text: root.item.detail; color: Theme.muted; font-size: 12px; overflow: elide; }
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.pick(); }
+        double-clicked => { root.pick(); root.use(); }
+    }
+}
+
 component Signed inherits Text {
     in property <int> value;
     text: (root.value > 0 ? "+" : "") + root.value;
@@ -179,6 +214,18 @@ export component AppWindow inherits Window {
     in property <string> hist-right;
     in property <int> hist-hours: 24;
     in property <string> hist-note;
+    // Buds picker (first run, or "Change buds")
+    in property <bool> choosing;
+    in property <bool> can-cancel-choose;
+    in property <[BudsChoice]> choices;
+    in-out property <int> choice: -1;
+    in-out property <bool> show-all-devices;
+    in property <string> model-text;
+    in property <bool> untested;
+    // Device report for new buds
+    in property <string> report;
+    in property <string> report-status;
+    in property <bool> report-busy;
 
     callback connect-clicked();
     callback set-anc(int);
@@ -203,6 +250,15 @@ export component AppWindow inherits Window {
     callback custom-rename(string);
     callback custom-delete();
     callback set-hist-hours(int);
+    callback choose(int);
+    callback cancel-choose();
+    callback change-buds();
+    callback refresh-choices();
+    callback open-bluetooth-settings();
+    callback make-report();
+    callback copy-report();
+    callback open-request();
+    callback open-guide();
 
     property <[string]> freq-labels: ["62", "250", "1k", "4k", "8k", "16k"];
 
@@ -235,8 +291,48 @@ export component AppWindow inherits Window {
         VerticalLayout {
             padding: 22px;
             spacing: 14px;
-            Text { text: root.page == 0 ? root.device-name : ["Overview", "Sound", "Touch controls", "Settings"][root.page]; font-size: 30px; font-weight: 600; overflow: elide; }
-            HorizontalLayout {
+            Text { text: root.choosing ? "Choose your buds" : root.page == 0 ? root.device-name : ["Overview", "Sound", "Touch controls", "Settings"][root.page]; font-size: 30px; font-weight: 600; overflow: elide; }
+            if root.choosing: PageScroll {
+                Card {
+                    title: "Paired with this PC";
+                    Text {
+                        text: "Pick the earbuds Buds Control should use. Buds that are connected to this PC right now are listed first.";
+                        color: Theme.muted; wrap: word-wrap;
+                    }
+                    if root.choices.length == 0: Text {
+                        text: root.show-all-devices
+                            ? "No Bluetooth devices are paired with this PC."
+                            : "No realme, OPPO or OnePlus buds are paired with this PC. Pair them in Windows Bluetooth settings, then press Refresh.";
+                        wrap: word-wrap;
+                    }
+                    for c[i] in root.choices: ChoiceRow {
+                        item: c; selected: root.choice == i;
+                        pick => { root.choice = i; }
+                        use => { root.choose(i); }
+                    }
+                    CheckBox {
+                        text: "Show all paired Bluetooth devices (for renamed buds)";
+                        checked <=> root.show-all-devices;
+                        toggled => { root.choice = -1; root.refresh-choices(); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button { text: "Use these buds"; primary: true; enabled: root.choice >= 0; clicked => { root.choose(root.choice); } }
+                        Button { text: "Refresh"; clicked => { root.refresh-choices(); } }
+                        Button { text: "Bluetooth settings"; clicked => { root.open-bluetooth-settings(); } }
+                        if root.can-cancel-choose: Button { text: "Cancel"; clicked => { root.cancel-choose(); } }
+                    }
+                }
+                Card {
+                    title: "Other buds";
+                    Text {
+                        text: "Buds Control is tested with the realme Buds T310. Other realme, OPPO and OnePlus buds often use the same controls, so try yours. If something doesn't work, the Settings page can make a report for a support request.";
+                        color: Theme.muted; wrap: word-wrap;
+                    }
+                }
+            }
+            if !root.choosing: HorizontalLayout {
                 alignment: start;
                 spacing: 8px;
                 Rectangle {
@@ -247,7 +343,18 @@ export component AppWindow inherits Window {
                 Text { text: root.page == 0 ? root.link-text : root.device-name + "  ·  " + root.link-text; color: Theme.muted; overflow: elide; vertical-alignment: center; }
                 if root.show-connect: Button { text: "Connect"; clicked => { root.connect-clicked(); } }
             }
-            if root.page == 0: PageScroll {
+            if root.page == 0 && !root.choosing: PageScroll {
+                if root.untested: Card {
+                    title: "These buds aren't tested yet";
+                    Text {
+                        text: "Controls they don't have will do nothing. You can help add full support: make a device report and send it with a request.";
+                        color: Theme.muted; wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button { text: "Help add support"; clicked => { root.page = 3; } }
+                    }
+                }
                 Card {
                     title: "Battery";
                     HorizontalLayout {
@@ -309,7 +416,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.page == 1: PageScroll {
+            if root.page == 1 && !root.choosing: PageScroll {
                 Card {
                     title: "Equalizer";
                     Switch { text: "Dynamic audio"; enabled: root.connected; checked <=> root.dyn;
@@ -383,7 +490,7 @@ export component AppWindow inherits Window {
                         toggled => { root.set-boost(self.checked); } }
                 }
             }
-            if root.page == 2: PageScroll {
+            if root.page == 2 && !root.choosing: PageScroll {
                 Card {
                     title: "Gesture assignments";
                     HorizontalLayout {
@@ -408,7 +515,20 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.page == 3: PageScroll {
+            if root.page == 3 && !root.choosing: PageScroll {
+                Card {
+                    title: "Your buds";
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: root.device-name; overflow: elide; }
+                            if root.model-text != "": Text { text: root.model-text; color: Theme.muted; font-size: 12px; }
+                        }
+                        Button { text: "Change buds"; clicked => { root.change-buds(); } }
+                    }
+                }
                 Card {
                     title: "Earbud preferences";
                     Switch { text: "Game mode (lower audio latency)"; enabled: root.connected; checked <=> root.game;
@@ -456,6 +576,31 @@ export component AppWindow inherits Window {
                             text: "Update to " + root.update-available; primary: true; enabled: !root.update-busy;
                             clicked => { root.install-update(); }
                         }
+                    }
+                }
+                Card {
+                    title: "Support for new buds";
+                    Text {
+                        text: "For buds that aren't tested yet: make a device report and attach it to a request on GitHub. The report only reads from the buds, and leaves out Bluetooth addresses and device names.";
+                        color: Theme.muted; wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button {
+                            text: root.report-busy ? "Reading the buds…" : "Create device report";
+                            enabled: root.connected && !root.report-busy;
+                            clicked => { root.make-report(); }
+                        }
+                        Button { text: "How to request support"; clicked => { root.open-guide(); } }
+                    }
+                    if root.report-status != "": Text { text: root.report-status; color: Theme.muted; wrap: word-wrap; }
+                    if root.report != "": TextEdit { text: root.report; read-only: true; height: 180px; font-size: 12px; }
+                    if root.report != "": HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button { text: "Copy report"; clicked => { root.copy-report(); } }
+                        Button { text: "Open a request on GitHub"; primary: true; clicked => { root.open-request(); } }
                     }
                 }
                 Card {

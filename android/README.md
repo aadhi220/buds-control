@@ -48,6 +48,8 @@ Protocol reference: `../PROTOCOL.md`.
 
 Putting a bud in the case pauses what's playing on the phone; taking it out within 10 minutes resumes it. If both buds went into the case, it stays paused unless "Also resume after both buds were in the case" is on. This runs in the background service.
 
+On first start, pick your buds from the list of paired devices (connected ones first). Settings → **Change buds** switches later. Settings → **Support for new buds** makes a read-only device report to share, and opens Developer options for the Bluetooth log (see the main README).
+
 On Xiaomi / POCO / Redmi phones, turn on **Autostart** for Buds Control (Settings → Apps → Buds Control). Without it, HyperOS stops the app from restarting its service after a reboot or an update.
 
 ## Widget, profiles and automation

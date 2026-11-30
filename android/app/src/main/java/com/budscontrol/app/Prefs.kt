@@ -6,6 +6,10 @@ import android.content.Context
 object Prefs {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    /** The chosen buds' Bluetooth address, or null before the user picks them. */
+    fun device(ctx: Context): String? = prefs(ctx).getString("device", null)
+    fun setDevice(ctx: Context, address: String) = prefs(ctx).edit().putString("device", address).apply()
+
     fun autoPause(ctx: Context) = prefs(ctx).getBoolean("autoPause", true)
     fun setAutoPause(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("autoPause", on).apply()
 
